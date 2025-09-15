@@ -1,0 +1,403 @@
+
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<title>Landing Page – Excel v10 (fix Loại/Sản phẩm)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+  body{margin:0;background:#0a0c18;color:#f2f4f8;font-family:Inter,system-ui,Arial,sans-serif}
+  .container{max-width:1200px;margin:28px auto;padding:0 16px}
+  h1{margin:0 0 12px}
+  .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 18px}
+  .btn{background:#121528;border:1px solid #2a2f52;color:#fff;padding:8px 12px;border-radius:8px;cursor:pointer}
+  .program-row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:12px 0}
+  .program-header{display:flex;align-items:center;gap:12px}
+  .program-header img{height:50px}
+  .program-text{font-size:22px;font-weight:700}
+  .brand-buttons{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;margin:20px 0}
+  .brand-btn{background:#2c2f48;color:white;border:none;border-radius:10px;padding:12px;font-size:14px;text-align:center;cursor:pointer;position:relative}
+  .brand-btn img{max-height:30px;display:block;margin:0 auto 5px}
+  .edit-tools{display:none;position:absolute;top:5px;right:5px}
+  .brand-btn.editing .edit-tools{display:block}
+  .detail-panel{background:#171a2b;border:1px solid #333;border-radius:12px;padding:20px;margin-top:20px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{border:1px solid #2a2f52;padding:6px;vertical-align:middle}
+  thead tr{background:#101327}
+  td.num{text-align:right}
+  .calendar{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;border:1px solid #2a2f52;border-radius:10px;padding:10px;background:#121528}
+  .dow{color:#9aa3b2;text-align:center;font-size:12px}
+  .day{text-align:center;padding:10px 0;border-radius:10px;cursor:pointer;border:1px solid transparent;font-size:13px}
+  .day.has-event{background:rgba(124,140,255,.12);border-color:#454b80}
+  .popup{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#171a2b;padding:20px;border:1px solid #444;border-radius:10px;z-index:1000;width:340px}
+  .popup h3{margin:0 0 8px}
+  .popup label{display:block;margin-top:8px}
+  .popup input[type="text"], .popup input[type="color"]{width:100%;margin-top:4px;margin-bottom:8px;padding:6px;border-radius:6px;border:1px solid #333;background:#0f1220;color:#fff}
+  .popup-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
+  .table-wrap{max-height:70vh;overflow-y:auto;overflow-x:auto;border:1px solid #2a2f52;border-radius:10px}
+  .table-fixed{table-layout:auto;min-width:1200px}
+  .table-fixed th,.table-fixed td{white-space:normal;word-break:break-word}
+  .table-fixed thead th{position:sticky;top:0;z-index:1;background:#101327}
+  .pagination{display:flex;justify-content:space-between;align-items:center;margin:6px 0}
+  .search-box{margin:8px 0}
+  .search-box input{width:100%;padding:6px;border-radius:6px;border:1px solid #333;background:#0f1220;color:#fff}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Brand Hub – Excel v10</h1>
+  <div class="bar">
+    <label>Calendar.xlsx</label><input id="calFile" type="file" accept=".xlsx" />
+    <label>Promotion.xlsx</label><input id="proFiles" type="file" accept=".xlsx" multiple />
+    <label>TopSKU.xlsx</label><input id="topFile" type="file" accept=".xlsx" />
+    <button id="loadBtn" class="btn">Tải dữ liệu</button>
+    <button id="toggleEdit" class="btn">✏️ Edit mode</button>
+  </div>
+
+  <div class="program-row">
+    <div class="program-header">
+      <img id="corpLogo" src="https://via.placeholder.com/150x50?text=LOGO" alt="Logo Tập đoàn">
+      <div id="programText" class="program-text">Affiliates Program</div>
+    </div>
+    <button id="editHeaderBtn" class="btn" style="display:none">🖊 Edit header</button>
+  </div>
+
+  <div id="brandButtons" class="brand-buttons"></div>
+  <div id="brandDetail" class="detail-panel"></div>
+</div>
+
+<script>
+let editMode=false;
+let brandsData={};
+let currentBrand=null;
+
+const cleanStr=s=>String(s||"").trim();
+const rmAccent = s => cleanStr(s).normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+const norm = s => rmAccent(s).toLowerCase();
+const normalizeBrand=s=>cleanStr(s).toLowerCase().replace(/\s+/g,"-");
+const currency=n=>(Number(n)||0).toLocaleString('vi-VN')+"đ";
+const numParse=v=>{if(v===0||v==="0")return 0;if(!v)return NaN;const t=String(v).replace(/[^0-9.,-]/g,"").replace(/\./g,"").replace(/,/g,"");return t?Number(t):NaN;};
+async function readWorkbook(file){const buf=await file.arrayBuffer();return XLSX.read(buf,{type:"array"});}
+function sheetToRows(ws){return XLSX.utils.sheet_to_json(ws,{defval:""});}
+
+/* Calendar */
+async function parseCalendar(file){
+  if(!file) return {};
+  const wb=await readWorkbook(file); const map={};
+  wb.SheetNames.forEach(sn=>{
+    sheetToRows(wb.Sheets[sn]).forEach(r=>{
+      const bKey=normalizeBrand(r["brand"]||r["Brand"]||r["BRAND"]); if(!bKey) return;
+      map[bKey]??={};
+      const d=r["date"]||r["Date"]; if(d) map[bKey][d]={title:r["title"]||r["Title"],description:r["description"]||r["Description"],link:r["link"]||r["Link"]||r["URL"]};
+    });
+  });
+  return map;
+}
+
+/* Top SKU */
+async function parseTop(file){
+  if(!file) return {};
+  const wb=await readWorkbook(file); const map={};
+  wb.SheetNames.forEach(sn=>{
+    sheetToRows(wb.Sheets[sn]).forEach(r=>{
+      const bKey=normalizeBrand(r["brand"]||r["Brand"]); if(!bKey) return;
+      (map[bKey]??=[]).push({sku:r["sku"]||r["SKU"]||r["Sản phẩm"],image:r["image"]||r["Image"]||"",qty:numParse(r["qty"]||r["Quantity"]||r["Số lượng"])||0});
+    });
+  });
+  return map;
+}
+
+/* Promotion (multi price clusters). Stronger column detection to avoid "Loại" = "Sản phẩm" */
+async function parsePromotion(files){
+  const map={};
+  const headersOf = row => Object.keys(row||{}).map(v=>String(v||"").trim());
+  const isPriceCol = h => /gia\b/.test(norm(h)) && /ban\b/.test(norm(h)) && !/goc\b/.test(norm(h));
+  const isGiftCol  = h => /qua\b/.test(norm(h)) && /tang\b/.test(norm(h));
+  const takeParen  = h => {const m=String(h||"").match(/\(([^)]+)\)/); return m?m[1]:"";};
+
+  for(const f of files){
+    const wb = await readWorkbook(f);
+    wb.SheetNames.forEach(sn=>{
+      const ws=wb.Sheets[sn]; const rows=sheetToRows(ws); if(!rows.length) return;
+      const headers=headersOf(rows[0]);
+
+      /* --- identify columns --- */
+      const findCol=(predicate)=>headers.find(h=>predicate(h));
+      const isLoai = h => /\bloai\b/.test(norm(h)) || /\bstt\b/.test(norm(h));
+      const isName = h => (
+        /\b(ten\s*san\s*pham|san\s*pham|ten\s*sp|sku|ten\s*sku|ma\s*sku|product|name)\b/.test(norm(h)) &&
+        !/\bloai\b/.test(norm(h)) // exclude "loai san pham"
+      );
+
+      const colType = findCol(isLoai) || headers[0];    // fallback A
+      // choose name column that is not the same as type
+      let colName   = headers.find(h => isName(h) && h !== colType);
+      if(!colName){
+        // second chance: header contains "san pham" but not "loai"
+        colName = headers.find(h => /\bsan\s*pham\b/.test(norm(h)) && !/\bloai\b/.test(norm(h)) && h!==colType);
+      }
+      colName = colName || headers[1]; // fallback B
+
+      const colPlat   = headers.find(h => /\b(platform|kenh)\b/.test(norm(h)));
+      const colOG     = headers.find(h => /\bgia\s*goc\b/.test(norm(h)));
+      const colVoucher= headers.find(h => /\b(seller\s*)?voucher\b/.test(norm(h)));
+      const colLink   = headers.find(h => /\b(link(\s*sp)?|url)\b/.test(norm(h)));
+      const colInfo   = headers.find(h => /(thong\s*tin\s*san\s*pham|mo\s*ta)/.test(norm(h)));
+
+      const priceCols=headers.map((h,idx)=>({h,idx,period:takeParen(h)})).filter(x=>isPriceCol(x.h));
+      const giftCols =headers.map((h,idx)=>({h,idx,period:takeParen(h)})).filter(x=>isGiftCol(x.h));
+
+      const pairGift={};
+      priceCols.forEach(p=>{
+        let g = giftCols.find(g=>g.period && g.period===p.period);
+        if(!g){
+          g = [...giftCols].sort((a,b)=>Math.abs(a.idx-p.idx)-Math.abs(b.idx-p.idx))[0];
+          if(g && Math.abs(g.idx-p.idx)>3) g=null;
+        }
+        if(g) pairGift[p.idx]=g.idx;
+      });
+
+      rows.forEach(r=>{
+        const bKey=normalizeBrand(sn); if(!map[bKey]) map[bKey]={name:sn,items:[]};
+        priceCols.forEach(p=>{
+          const sale=numParse(r[p.h]); if(!isFinite(sale)) return;
+          const giftIdx=pairGift[p.idx]; const giftVal=(giftIdx!=null)?r[headers[giftIdx]]:(r["Quà tặng"]||r["Gift"]||"");
+          map[bKey].items.push({
+            type:     r[colType]   ?? "",
+            name:     r[colName]   ?? "",
+            platform: colPlat ? r[colPlat] : "",
+            original: colOG ? numParse(r[colOG]) : NaN,
+            sale:     sale,
+            gift:     giftVal || "",
+            voucher:  colVoucher ? r[colVoucher] : "",
+            link:     colLink ? r[colLink] : "",
+            extra:    colInfo ? r[colInfo] : "",
+            period:   p.period || ""
+          });
+        });
+      });
+    });
+  }
+  return map;
+}
+
+/* Buttons */
+function renderButtons(){
+  const wrap=document.getElementById("brandButtons"); wrap.innerHTML="";
+  Object.values(brandsData).forEach(b=>{
+    const btn=document.createElement("button");
+    btn.className="brand-btn"; btn.style.background=b.bg||"#2c2f48";
+    btn.innerHTML=`${b.logo?`<img src="${b.logo}">`:""}<div>${b.name}</div>
+      <div class="edit-tools"><button class="btn" style="padding:4px 8px" onclick="editBrand('${b.key}')">🖊</button></div>`;
+    btn.onclick=(e)=>{ if(editMode && e.target.closest(".edit-tools")) return; showDetail(b.key); };
+    if(editMode) btn.classList.add("editing");
+    wrap.appendChild(btn);
+  });
+}
+
+/* Calendar render */
+function buildCalendar(events){
+  const now=new Date(); const y=now.getFullYear(), m=now.getMonth();
+  const days=new Date(y,m+1,0).getDate();
+  let html="<div class='calendar'>";
+  ["T2","T3","T4","T5","T6","T7","CN"].forEach(d=> html+=`<div class='dow'>${d}</div>`);
+  for(let d=1; d<=days; d++){
+    const date=`${y}-${String(m+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+    const ev=events[date];
+    html+=`<div class='day ${ev?'has-event':''}' title='${ev?ev.title:""}'>${d}</div>`;
+  }
+  return html+"</div>";
+}
+
+/* Promotion render */
+function renderPromotionTable(b){
+  let page=1, per=20;
+  let filtered=[...b.promotion];
+
+  const render=()=>{
+    const total=Math.max(1, Math.ceil(filtered.length/per));
+    const cur=Math.min(Math.max(page,1), total);
+    const start=(cur-1)*per;
+    const slice=filtered.slice(start,start+per);
+    return `
+      <div class="search-box">
+        <input id="promoSearch" placeholder="🔍 Tìm SKU / Platform / Loại / Cụm ngày..." oninput="__filterPromo(this.value)">
+      </div>
+      <div class="pagination">
+        <div>Tổng: ${filtered.length} dòng • Trang ${cur}/${total}</div>
+        <div>
+          <button class="btn" onclick="__prev()">«</button>
+          <button class="btn" onclick="__next()">»</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="table-fixed">
+          <colgroup>
+            <col style="width:8%">
+            <col style="width:20%">
+            <col style="width:9%">
+            <col style="width:8%">
+            <col style="width:9%">
+            <col style="width:12%">
+            <col style="width:10%">
+            <col style="width:8%">
+            <col style="width:12%">
+            <col style="width:6%">
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Loại</th>
+              <th>Sản phẩm</th>
+              <th>Platform</th>
+              <th>Giá gốc</th>
+              <th>Giá bán</th>
+              <th>Quà</th>
+              <th>Voucher</th>
+              <th>Cụm ngày</th>
+              <th>Thông tin SP</th>
+              <th>Link</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${slice.map(x=>`
+              <tr>
+                <td>${x.type||""}</td>
+                <td>${x.name||""}</td>
+                <td>${x.platform||""}</td>
+                <td class="num">${isFinite(Number(x.original))?currency(x.original):""}</td>
+                <td class="num">${isFinite(Number(x.sale))?`<b>${currency(x.sale)}</b>`:""}</td>
+                <td>${x.gift||""}</td>
+                <td>${x.voucher||""}</td>
+                <td>${x.period||""}</td>
+                <td>${x.extra||""}</td>
+                <td>${x.link?`<a href="${x.link}" target="_blank" rel="noopener">Mở</a>`:""}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
+  };
+
+  window.__prev = ()=>{ if(page>1){ page--; document.getElementById("promoBox").innerHTML=render(); } };
+  window.__next = ()=>{ if(page<Math.ceil(filtered.length/per)){ page++; document.getElementById("promoBox").innerHTML=render(); } };
+  window.__filterPromo = (q)=>{
+    q=(q||"").toLowerCase();
+    filtered = b.promotion.filter(x =>
+      (x.name||"").toLowerCase().includes(q) ||
+      (x.platform||"").toLowerCase().includes(q) ||
+      (x.type||"").toLowerCase().includes(q) ||
+      (x.period||"").toLowerCase().includes(q)
+    );
+    page=1;
+    document.getElementById("promoBox").innerHTML=render();
+  };
+
+  return `<div id="promoBox">${render()}</div>`;
+}
+
+/* Show Detail */
+function showDetail(key){
+  currentBrand=key;
+  const b=brandsData[key]; if(!b) return;
+  const panel=document.getElementById("brandDetail");
+  let html=`<h2>${b.name}</h2>`;
+  if(b.calendar) html+=`<h3>📅 Calendar</h3>${buildCalendar(b.calendar)}`;
+  if(b.promotion?.length) html+=`<h3>🏷️ Promotion</h3>${renderPromotionTable(b)}`;
+  if(b.top?.length){
+    html+=`<h3>⭐ Top SKU</h3>
+      <div class="table-wrap">
+        <table class="table-fixed">
+          <thead><tr><th>SKU</th><th>Ảnh</th><th class="num">SL</th></tr></thead>
+          <tbody>
+            ${b.top.map(t=>`
+              <tr>
+                <td>${t.sku||""}</td>
+                <td>${t.image?`<img src="${t.image}" style="height:40px">`:""}</td>
+                <td class="num">${Number(t.qty||0).toLocaleString('vi-VN')}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
+  }
+  panel.innerHTML=html;
+}
+
+/* Edit Brand Popup */
+window.editBrand=(key)=>{
+  const b=brandsData[key];
+  const form=document.createElement("div");
+  form.className="popup";
+  form.innerHTML=`
+    <h3>Chỉnh sửa Brand</h3>
+    <label>Tên hiển thị:<input id="editName" type="text" value="${b.name}"></label>
+    <label>Logo URL:<input id="editLogo" type="text" value="${b.logo||""}"></label>
+    <label>Màu nền:<input id="editBg" type="color" value="${b.bg||"#2c2f48"}"></label>
+    <div class="popup-actions">
+      <button id="saveEdit" class="btn">Lưu</button>
+      <button id="cancelEdit" class="btn">Hủy</button>
+    </div>`;
+  document.body.appendChild(form);
+  document.getElementById("saveEdit").onclick=()=>{
+    b.name=document.getElementById("editName").value;
+    b.logo=document.getElementById("editLogo").value;
+    b.bg=document.getElementById("editBg").value;
+    document.body.removeChild(form);
+    renderButtons();
+    if(currentBrand===key) showDetail(key);
+  };
+  document.getElementById("cancelEdit").onclick=()=>document.body.removeChild(form);
+};
+
+/* Edit Program Header Popup */
+function openHeaderEditor(){
+  const logoEl=document.getElementById("corpLogo");
+  const textEl=document.getElementById("programText");
+  const form=document.createElement("div");
+  form.className="popup";
+  form.innerHTML=`
+    <h3>Chỉnh sửa Program Header</h3>
+    <label>Logo URL:<input id="hdrLogo" type="text" value="${logoEl.src}"></label>
+    <label>Program Subject:<input id="hdrText" type="text" value="${textEl.textContent}"></label>
+    <div class="popup-actions">
+      <button id="saveHdr" class="btn">Lưu</button>
+      <button id="cancelHdr" class="btn">Hủy</button>
+    </div>`;
+  document.body.appendChild(form);
+  document.getElementById("saveHdr").onclick=()=>{
+    const url=document.getElementById("hdrLogo").value.trim();
+    const txt=document.getElementById("hdrText").value.trim();
+    if(url) logoEl.src=url;
+    textEl.textContent = txt || "Affiliates Program";
+    document.body.removeChild(form);
+  };
+  document.getElementById("cancelHdr").onclick=()=>document.body.removeChild(form);
+}
+
+/* Toggle Edit Mode */
+document.getElementById("toggleEdit").onclick=()=>{
+  editMode=!editMode;
+  document.getElementById("editHeaderBtn").style.display = editMode ? "inline-block" : "none";
+  renderButtons();
+};
+document.getElementById("editHeaderBtn").onclick=openHeaderEditor;
+
+/* Load Data */
+document.getElementById("loadBtn").onclick=async()=>{
+  const cal=document.getElementById("calFile").files[0];
+  const pros=[...document.getElementById("proFiles").files];
+  const top=document.getElementById("topFile").files[0];
+
+  const [calMap,proMap,topMap]=await Promise.all([
+    parseCalendar(cal), parsePromotion(pros), parseTop(top)
+  ]);
+
+  brandsData={};
+  Object.entries(calMap).forEach(([k,v])=>{brandsData[k]??={key:k,name:k};brandsData[k].calendar=v;});
+  Object.entries(proMap).forEach(([k,v])=>{brandsData[k]??={key:k,name:v.name||k};brandsData[k].promotion=v.items;});
+  Object.entries(topMap).forEach(([k,v])=>{brandsData[k]??={key:k,name:k};brandsData[k].top=v;});
+
+  renderButtons();
+};
+</script>
+</body>
+</html>
